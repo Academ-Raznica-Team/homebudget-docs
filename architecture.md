@@ -6,8 +6,9 @@
 
 ```mermaid
 flowchart TD
-    U["Пользователь"] --> F["React + TypeScript"]
-    F <-->|REST API / JSON| A["FastAPI"]
+    U["Браузер пользователя"] <-->|HTTP localhost:8080| N["Nginx: раздача SPA и reverse proxy"]
+    N --> F["React + TypeScript / Vite build"]
+    N <-->|REST API / JSON| A["FastAPI"]
     subgraph Backend
         A --> S["Сервисы / доменная логика"]
         S --> R["Репозитории"]
@@ -18,7 +19,7 @@ flowchart TD
 
 API принимает и валидирует запросы, сервисы реализуют бизнес-правила и управляют транзакциями БД, репозитории выполняют операции чтения и записи. ORM связывает модели с таблицами. Клиент отображает данные, но не является доверенным источником правил доступа и баланса.
 
-## Структура Backend (план)
+## Структура Backend (реализация)
 ```text
 app/
   api/
@@ -34,6 +35,9 @@ migrations/
 tests/
 requirements.txt
 Dockerfile
+compose.yaml
+scripts/
+.github/workflows/ci.yml
 README.md
 ```
 
@@ -67,20 +71,20 @@ classDiagram
     }
     class TransactionRepository {
         +save()
-        +find_by_id()
+        +get()
         +delete()
     }
     OperationPolicy <|-- IncomePolicy
     OperationPolicy <|-- ExpensePolicy
     OperationPolicy <|-- TransferPolicy
-    TransactionService ..> OperationPolicy
+    TransactionService ..> OperationPolicy : policy_for
     TransactionService --> TransactionRepository
 ```
 
 - Инкапсуляция: правила каждого типа операции находятся внутри соответствующей политики.
 - Наследование: три конкретные политики реализуют общий абстрактный класс.
 - Полиморфизм: сервис вызывает одинаковые методы политики для разных типов; хранение остаётся в одной таблице transactions.
-- Абстракция: сервис опирается на интерфейс репозитория и не содержит SQL-запросов.
+- Абстракция: сервис обращается к методам конкретного репозитория и не содержит SQL-запросов.
 - Разделение ответственности: сервис отвечает за сценарий, репозиторий — за хранение, политика — за тип операции.
 
 ## Диаграмма последовательности: создание операции
@@ -117,3 +121,19 @@ sequenceDiagram
 ```
 
 Сервис управляет границами одной транзакции (через сессию ORM); репозитории выполняют запросы внутри неё. Для изменения и удаления проверяется доступ и влияние операции на остатки исходных и новых счетов. В дальнейшем модули можно разделять, но для учебного проекта отдельных микросервисов не требуется.
+
+## Доказательство применения ООП в коде
+
+| Принцип | Реализация |
+| --- | --- |
+| Абстракция | OperationPolicy (ABC) задаёт контракт validate/calculate_deltas; потребитель работает через общий контракт |
+| Наследование | IncomePolicy, ExpensePolicy, TransferPolicy наследуются от OperationPolicy; AccountService/CategoryService/CounterpartyService наследуются от DirectoryService, BudgetService/GoalService — от PlanningService |
+| Полиморфизм | policy_for выбирает политику по типу операции; вызов calculate_deltas даёт различные изменения остатков для дохода, расхода и перевода |
+| Инкапсуляция | TransactionService централизует проверку прав, ресурсов и остатков; политики содержат правила типов операций; ORM и запросы скрыты за методами репозиториев |
+| Композиция | Сервисы получают Session и создают нужные репозитории; FastAPI зависимости предоставляют сессию и авторизованного пользователя |
+
+Ключевые файлы: [операции и политики](https://github.com/Academ-Raznica-Team/homebudget-backend/blob/main/app/domain/operations.py), [сервис операций](https://github.com/Academ-Raznica-Team/homebudget-backend/blob/main/app/services/transactions.py), [репозиторий](https://github.com/Academ-Raznica-Team/homebudget-backend/blob/main/app/repositories/transactions.py). Не утверждается формальное соблюдение всех принципов SOLID: главная цель — ясное разделение ответственности и демонстрация ООП.
+
+## Развёртывание
+
+Nginx отдаёт готовую сборку frontend и проксирует /api, /docs и /openapi.json на backend в приватной сети Compose. Backend запускает миграции Alembic перед Uvicorn, PostgreSQL хранит данные в именованном томе. Защищённые запросы передаются в рамках одного origin. API-порт не публикуется отдельно; порт БД ограничен loopback. Подробнее — [развёртывание](deployment.md).
